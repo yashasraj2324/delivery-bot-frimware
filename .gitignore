@@ -1,0 +1,50 @@
+# Secrets & local hardware/Wi-Fi configuration (never commit real credentials)
+config.h
+**/config.h
+.env
+.env.*
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*secrets*
+!config.example.h
+
+# STM32CubeIDE / GNU Arm GCC / Make build artifacts
+Debug/
+Release/
+build/
+build_check/
+.metadata/
+*.elf
+*.bin
+*.hex
+*.map
+*.list
+*.o
+*.d
+*.su
+*.cyclo
+*.a
+
+# Explicitly preserve STM32CubeIDE project, CubeMX .ioc, Makefile, and micro-ROS config
+!stm32_rover_fw/.project
+!stm32_rover_fw/.cproject
+!stm32_rover_fw/stm32_rover_fw.ioc
+!stm32_rover_fw/Makefile
+!stm32_rover_fw/colcon.meta
+
+# Arduino / PlatformIO / Host test executables
+.pio/
+*.exe
+
+# Python caches
+__pycache__/
+.pytest_cache/
+*.pyc
+*.pyo
+
+# OS / Editor cruft
+.DS_Store
+Thumbs.db
