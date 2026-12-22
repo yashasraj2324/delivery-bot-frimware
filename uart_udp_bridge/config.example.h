@@ -8,5 +8,8 @@
 
 #define AGENT_UDP_PORT 8888
 #define UART_BAUD      460800
+// Optional: override micro-ROS agent IP (e.g. for PC bench testing).
+// Leave commented out to auto-target WiFi.gatewayIP() (phone hotspot mode).
+// #define AGENT_IP       "192.168.43.100"
 
 #endif // CONFIG_EXAMPLE_H

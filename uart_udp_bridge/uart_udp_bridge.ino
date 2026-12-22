@@ -254,8 +254,21 @@ static void initTaskWatchdog() {
 #endif
 }
 
+static IPAddress resolveAgentIp() {
+#ifdef AGENT_IP
+  if (strlen(AGENT_IP) > 0) {
+    IPAddress overrideIp;
+    if (overrideIp.fromString(AGENT_IP)) {
+      return overrideIp;
+    }
+    Serial.printf("[BRIDGE][WARN] Invalid AGENT_IP '%s'; falling back to gateway.\n", AGENT_IP);
+  }
+#endif
+  return WiFi.gatewayIP();
+}
+
 static void onWifiConnected() {
-  agentIp = WiFi.gatewayIP();
+  agentIp = resolveAgentIp();
   udp.stop();
   udp.begin(AGENT_UDP_PORT);
 
@@ -267,7 +280,11 @@ static void onWifiConnected() {
 
   Serial.print("[BRIDGE] Wi-Fi connected. IP=");
   Serial.print(WiFi.localIP());
+#ifdef AGENT_IP
+  Serial.print(" Agent(override)=");
+#else
   Serial.print(" Agent(GW)=");
+#endif
   Serial.print(agentIp);
   Serial.print(":");
   Serial.println(AGENT_UDP_PORT);
@@ -340,7 +357,7 @@ void loop() {
   // 1) UART2 -> UDP4 (1 valid HDLC frame -> 1 unframed UDP4 datagram)
   if (wifiOk) {
     if (agentIp == IPAddress(0, 0, 0, 0)) {
-      agentIp = WiFi.gatewayIP();
+      agentIp = resolveAgentIp();
     }
 
     while (Serial2.available() > 0) {

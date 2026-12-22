@@ -3,7 +3,11 @@ TARGET = stm32_rover_fw
 BUILD_DIR = build
 CHECK_BUILD_DIR = build_check
 
-CUBE_FW_DIR ?= C:/Users/admin/STM32Cube/Repository/STM32Cube_FW_F4_V1.28.3
+ifeq ($(OS),Windows_NT)
+  CUBE_FW_DIR ?= C:/Users/admin/STM32Cube/Repository/STM32Cube_FW_F4_V1.28.3
+else
+  CUBE_FW_DIR ?= /opt/stm32cube_fw
+endif
 GCC_WIN_DIR ?= C:/ST/STM32CubeIDE_2.2.0/STM32CubeIDE/plugins/com.st.stm32cube.ide.mcu.externaltools.gnu-tools-for-stm32.14.3.rel1.win32_1.0.100.202602081740/tools/bin
 
 ifneq ($(wildcard $(GCC_WIN_DIR)/arm-none-eabi-gcc.exe),)
@@ -33,6 +37,7 @@ endif
 
 MICROROS_INC_DIR ?= micro_ros_stm32cubemx_utils/microros_static_library/libmicroros/microros_include
 MICROROS_LIB_DIR ?= micro_ros_stm32cubemx_utils/microros_static_library/libmicroros
+MICROROS_EXTRA_DIR ?= micro_ros_stm32cubemx_utils/extra_sources
 STUB_MICROROS_INC_DIR ?= ../tests/microros_stub_inc
 
 MCU = -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard
@@ -90,11 +95,16 @@ LDSCRIPT = STM32F446RETX_FLASH.ld
 LDFLAGS = $(MCU) -specs=nano.specs -T$(LDSCRIPT) -L$(MICROROS_LIB_DIR) -lmicroros -lc -lm -lnosys -Wl,-Map=$(BUILD_DIR)/$(TARGET).map,--cref -Wl,--gc-sections
 
 # Full firmware build objects (using real micro-ROS static library)
+MICROROS_EXTRA_SOURCES = \
+  $(MICROROS_EXTRA_DIR)/custom_memory_manager.c \
+  $(MICROROS_EXTRA_DIR)/microros_allocators.c \
+  $(MICROROS_EXTRA_DIR)/microros_time.c
 ALL_CORE_OBJS     = $(patsubst Core/Src/%.c,$(BUILD_DIR)/core/%.o,$(CORE_C_SOURCES))
+ALL_UROS_EXTRA_OBJS = $(addprefix $(BUILD_DIR)/uros_extra/,$(notdir $(MICROROS_EXTRA_SOURCES:.c=.o)))
 ALL_HAL_OBJS      = $(patsubst $(DRIVERS_DIR)/STM32F4xx_HAL_Driver/Src/%.c,$(BUILD_DIR)/hal/%.o,$(HAL_C_SOURCES))
 ALL_FREERTOS_OBJS = $(addprefix $(BUILD_DIR)/rtos/,$(notdir $(FREERTOS_C_SOURCES:.c=.o)))
 ALL_ASM_OBJS      = $(BUILD_DIR)/startup_stm32f446retx.o
-ALL_OBJS          = $(ALL_CORE_OBJS) $(ALL_HAL_OBJS) $(ALL_FREERTOS_OBJS) $(ALL_ASM_OBJS)
+ALL_OBJS          = $(ALL_CORE_OBJS) $(ALL_UROS_EXTRA_OBJS) $(ALL_HAL_OBJS) $(ALL_FREERTOS_OBJS) $(ALL_ASM_OBJS)
 
 # Offline compile-check objects (using tests/microros_stub_inc)
 CHK_CORE_OBJS     = $(patsubst Core/Src/%.c,$(CHECK_BUILD_DIR)/core/%.o,$(CORE_C_SOURCES))
@@ -111,7 +121,10 @@ else
   RM_RF = rm -rf $(1)
 endif
 
-.PHONY: all check-compile clean
+.PHONY: all check-compile print_cflags clean
+
+print_cflags:
+	@echo $(MCU) $(C_DEFS) -Os -fdata-sections -ffunction-sections
 
 all: $(BUILD_DIR)/$(TARGET).elf $(BUILD_DIR)/$(TARGET).hex $(BUILD_DIR)/$(TARGET).bin
 
@@ -132,6 +145,10 @@ $(BUILD_DIR)/$(TARGET).bin: $(BUILD_DIR)/$(TARGET).elf
 $(BUILD_DIR)/core/%.o: Core/Src/%.c
 	@$(call MKDIR_P,$(dir $@))
 	$(CC) -c $(CORE_FLAGS) $(COMMON_INC) -I$(MICROROS_INC_DIR) $< -o $@
+
+$(BUILD_DIR)/uros_extra/%.o: $(MICROROS_EXTRA_DIR)/%.c
+	@$(call MKDIR_P,$(dir $@))
+	$(CC) -c $(VENDOR_FLAGS) $(COMMON_INC) -I$(MICROROS_INC_DIR) $< -o $@
 
 $(BUILD_DIR)/hal/%.o: $(DRIVERS_DIR)/STM32F4xx_HAL_Driver/Src/%.c
 	@$(call MKDIR_P,$(dir $@))

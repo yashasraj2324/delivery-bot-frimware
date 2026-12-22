@@ -78,6 +78,48 @@ static bool mpu6050_configure(I2C_HandleTypeDef *hi2c)
     return true;
 }
 
+static void mpu6050_i2c_delay(void)
+{
+    for (volatile uint32_t i = 0U; i < 400U; ++i) {
+        __NOP();
+    }
+}
+
+/* A reset mid-transfer can leave the slave holding SDA low. Clock SCL by hand
+ * (up to 9 pulses) until it releases SDA, then send a STOP. PB8 = SCL, PB9 = SDA. */
+static void mpu6050_unstick_bus(void)
+{
+    GPIO_InitTypeDef gpio = {0};
+
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+    gpio.Pin = GPIO_PIN_8 | GPIO_PIN_9;
+    gpio.Mode = GPIO_MODE_OUTPUT_OD;
+    gpio.Pull = GPIO_PULLUP;
+    gpio.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(GPIOB, &gpio);
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8 | GPIO_PIN_9, GPIO_PIN_SET);
+    mpu6050_i2c_delay();
+
+    for (uint8_t i = 0U; i < 9U; ++i) {
+        if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_9) == GPIO_PIN_SET) {
+            break;
+        }
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8, GPIO_PIN_RESET);
+        mpu6050_i2c_delay();
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8, GPIO_PIN_SET);
+        mpu6050_i2c_delay();
+    }
+
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_9, GPIO_PIN_RESET);
+    mpu6050_i2c_delay();
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8, GPIO_PIN_SET);
+    mpu6050_i2c_delay();
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_9, GPIO_PIN_SET);
+    mpu6050_i2c_delay();
+
+    HAL_GPIO_DeInit(GPIOB, GPIO_PIN_8 | GPIO_PIN_9);
+}
+
 static void mpu6050_recover_i2c(void)
 {
     if (s_hi2c == NULL) {
@@ -86,6 +128,7 @@ static void mpu6050_recover_i2c(void)
 
     (void)HAL_I2C_DeInit(s_hi2c);
     if (s_hi2c->Instance == I2C1) {
+        mpu6050_unstick_bus();
         __HAL_RCC_I2C1_FORCE_RESET();
         __NOP();
         __NOP();
@@ -153,6 +196,10 @@ bool mpu6050_init(I2C_HandleTypeDef *hi2c)
 
     if (s_hi2c == NULL) {
         return false;
+    }
+
+    if ((s_hi2c->Instance == I2C1) && (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_9) == GPIO_PIN_RESET)) {
+        mpu6050_recover_i2c();
     }
 
     bool ok = mpu6050_configure(s_hi2c);

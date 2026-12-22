@@ -254,17 +254,18 @@ static bool create_entities(void)
 
 static void destroy_entities(void)
 {
-    (void)rclc_executor_fini(&s_executor);
-    (void)rcl_subscription_fini(&s_sub_cmd_vel, &s_node);
-    (void)rcl_subscription_fini(&s_sub_estop, &s_node);
-    (void)rcl_publisher_fini(&s_pub_imu, &s_node);
-    (void)rcl_publisher_fini(&s_pub_ticks, &s_node);
-    (void)rcl_publisher_fini(&s_pub_pwm, &s_node);
+    rcl_ret_t rc = rclc_executor_fini(&s_executor);
+    rc |= rcl_subscription_fini(&s_sub_cmd_vel, &s_node);
+    rc |= rcl_subscription_fini(&s_sub_estop, &s_node);
+    rc |= rcl_publisher_fini(&s_pub_imu, &s_node);
+    rc |= rcl_publisher_fini(&s_pub_ticks, &s_node);
+    rc |= rcl_publisher_fini(&s_pub_pwm, &s_node);
     for (uint8_t i = 0U; i < UROS_RANGE_COUNT; ++i) {
-        (void)rcl_publisher_fini(&s_pub_range[i], &s_node);
+        rc |= rcl_publisher_fini(&s_pub_range[i], &s_node);
     }
-    (void)rcl_node_fini(&s_node);
-    (void)rclc_support_fini(&s_support);
+    rc |= rcl_node_fini(&s_node);
+    rc |= rclc_support_fini(&s_support);
+    (void)rc;
 }
 
 void uros_app_update_sensors(const uros_sensor_snapshot_t *snap)
