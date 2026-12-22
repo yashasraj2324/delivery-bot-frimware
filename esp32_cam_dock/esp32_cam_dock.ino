@@ -51,7 +51,7 @@
 #endif
 
 #define STREAM_BOUNDARY "frame"
-#define STREAM_TARGET_INTERVAL_MS 75U  // ~13.3 fps (within 10-15 fps target)
+#define STREAM_TARGET_INTERVAL_MS 20U  // Let sensor/Wi-Fi pace FPS (low latency)
 
 static WiFiServer server(80);
 static SemaphoreHandle_t camMutex = nullptr;
@@ -60,6 +60,8 @@ static volatile bool streamStopRequested = false;
 static bool camInitialized = false;
 static bool hasPsram = false;
 static framesize_t currentFrameSize = CAM_DEFAULT_FRAMESIZE;
+static volatile float streamFps = 0.0f;
+static volatile uint32_t streamFrameCount = 0;
 
 static bool initCamera() {
   hasPsram = psramFound();
@@ -86,12 +88,12 @@ static bool initCamera() {
 
   config.xclk_freq_hz = 20000000;
   config.pixel_format = PIXFORMAT_JPEG;
-  config.jpeg_quality = 12;
+  config.jpeg_quality = 16;
 
   if (hasPsram) {
     config.frame_size  = CAM_DEFAULT_FRAMESIZE;
     config.fb_location = CAMERA_FB_IN_PSRAM;
-    config.fb_count    = 2;
+    config.fb_count    = 3;
     config.grab_mode   = CAMERA_GRAB_LATEST;
   } else {
     config.frame_size  = FRAMESIZE_QVGA;
@@ -111,6 +113,22 @@ static bool initCamera() {
   sensor_t *s = esp_camera_sensor_get();
   if (s != nullptr) {
     s->set_framesize(s, currentFrameSize);
+    s->set_quality(s, 15);
+    // Keep indoor frame rate high for robot ArUco docking (disable night-mode AEC slowdown)
+    s->set_exposure_ctrl(s, 1);
+    s->set_aec2(s, 0);
+    s->set_ae_level(s, 0);
+    s->set_gain_ctrl(s, 1);
+    s->set_gainceiling(s, GAINCEILING_8X);
+    s->set_whitebal(s, 1);
+    s->set_awb_gain(s, 1);
+    s->set_bpc(s, 0);
+    s->set_wpc(s, 0);
+    s->set_raw_gma(s, 1);
+    // Bypass OV2640 internal clock prescaler (bank 1, reg 0x11 = 0x00) for full indoor FPS
+    s->set_reg(s, 0xff, 0xff, 0x01);
+    s->set_reg(s, 0x11, 0xff, 0x00);
+    s->set_reg(s, 0xff, 0xff, 0x00);
   }
   return true;
 }
@@ -155,14 +173,16 @@ static void handleHealth(WiFiClient &client) {
                          : String("0.0.0.0");
   const int32_t rssi = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0;
 
-  char jsonBuf[192];
+  char jsonBuf[256];
   const int n = snprintf(
       jsonBuf, sizeof(jsonBuf),
-      "{\"ok\":%s,\"ip\":\"%s\",\"rssi\":%ld,\"psram\":%s}",
+      "{\"ok\":%s,\"ip\":\"%s\",\"rssi\":%ld,\"psram\":%s,\"fps\":%.1f,\"frames\":%lu}",
       camInitialized ? "true" : "false",
       ipStr.c_str(),
       (long)rssi,
-      hasPsram ? "true" : "false");
+      hasPsram ? "true" : "false",
+      (double)streamFps,
+      (unsigned long)streamFrameCount);
 
   client.printf("HTTP/1.1 200 OK\r\n"
                 "Content-Type: application/json\r\n"
@@ -243,51 +263,58 @@ static void streamTask(void *arg) {
 
   char partHeader[96];
 
+  // Build a single contiguous packet (header + JPEG + "\r\n") in a reusable buffer
+  // to eliminate per-frame malloc/free churn and 3x tiny TCP writes.
+  uint8_t *txBuf = nullptr;
+  size_t txCap = 0;
+  uint32_t fpsWinStart = millis();
+  uint32_t fpsWinFrames = 0;
+
   while (client.connected() && !streamStopRequested) {
     const uint32_t t0 = millis();
 
     if (xSemaphoreTake(camMutex, pdMS_TO_TICKS(100)) != pdTRUE) {
-      vTaskDelay(pdMS_TO_TICKS(5));
+      vTaskDelay(pdMS_TO_TICKS(2));
       continue;
     }
 
     camera_fb_t *fb = esp_camera_fb_get();
     if (fb == nullptr) {
       xSemaphoreGive(camMutex);
-      vTaskDelay(pdMS_TO_TICKS(10));
+      vTaskDelay(pdMS_TO_TICKS(5));
       continue;
     }
 
     const size_t len = fb->len;
-    uint8_t *copyBuf = (uint8_t *)malloc(len);
-    if (copyBuf != nullptr) {
-      memcpy(copyBuf, fb->buf, len);
+    const int hLen = snprintf(
+        partHeader, sizeof(partHeader),
+        "--" STREAM_BOUNDARY "\r\n"
+        "Content-Type: image/jpeg\r\n"
+        "Content-Length: %u\r\n\r\n",
+        (unsigned)len);
+    const size_t totalLen = (hLen > 0) ? ((size_t)hLen + len + 2U) : 0U;
+
+    if (totalLen > 0 && totalLen > txCap) {
+      const size_t newCap = totalLen + 4096U;
+      uint8_t *nb = (uint8_t *)realloc(txBuf, newCap);
+      if (nb != nullptr) {
+        txBuf = nb;
+        txCap = newCap;
+      }
+    }
+
+    if (totalLen > 0 && txBuf != nullptr && txCap >= totalLen) {
+      memcpy(txBuf, partHeader, (size_t)hLen);
+      memcpy(txBuf + hLen, fb->buf, len);
+      txBuf[hLen + len] = '\r';
+      txBuf[hLen + len + 1] = '\n';
       esp_camera_fb_return(fb);
       xSemaphoreGive(camMutex);
 
-      const int hLen = snprintf(
-          partHeader, sizeof(partHeader),
-          "--" STREAM_BOUNDARY "\r\n"
-          "Content-Type: image/jpeg\r\n"
-          "Content-Length: %u\r\n\r\n",
-          (unsigned)len);
-
-      if (hLen <= 0 ||
-          client.write((const uint8_t *)partHeader, (size_t)hLen) == 0 ||
-          client.write(copyBuf, len) == 0 ||
-          client.write((const uint8_t *)"\r\n", 2) == 0) {
-        free(copyBuf);
+      if (client.write(txBuf, totalLen) == 0) {
         break;
       }
-      free(copyBuf);
     } else {
-      const int hLen = snprintf(
-          partHeader, sizeof(partHeader),
-          "--" STREAM_BOUNDARY "\r\n"
-          "Content-Type: image/jpeg\r\n"
-          "Content-Length: %u\r\n\r\n",
-          (unsigned)len);
-
       const bool writeOk = (hLen > 0) &&
                            (client.write((const uint8_t *)partHeader, (size_t)hLen) > 0) &&
                            (client.write(fb->buf, len) > 0) &&
@@ -299,13 +326,24 @@ static void streamTask(void *arg) {
       }
     }
 
+    streamFrameCount++;
+    fpsWinFrames++;
+    const uint32_t winElapsed = (uint32_t)(millis() - fpsWinStart);
+    if (winElapsed >= 1000U) {
+      streamFps = (float)fpsWinFrames * 1000.0f / (float)winElapsed;
+      fpsWinFrames = 0;
+      fpsWinStart = millis();
+    }
+
     const uint32_t elapsed = (uint32_t)(millis() - t0);
     if (elapsed < STREAM_TARGET_INTERVAL_MS) {
       vTaskDelay(pdMS_TO_TICKS(STREAM_TARGET_INTERVAL_MS - elapsed));
     } else {
-      vTaskDelay(pdMS_TO_TICKS(2));
+      vTaskDelay(pdMS_TO_TICKS(1));
     }
   }
+
+  free(txBuf);
 
   client.stop();
   if (streamTaskHandle == xTaskGetCurrentTaskHandle()) {
