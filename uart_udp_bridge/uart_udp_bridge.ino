@@ -19,8 +19,11 @@
  */
 
 #include <Arduino.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
+#include <Wire.h>
 #include <esp_task_wdt.h>
 #include <string.h>
 
@@ -45,6 +48,11 @@ static constexpr uint16_t HDLC_CRC_POLY        = 0x1021U;
 static constexpr uint32_t WDT_TIMEOUT_MS       = 5000U;
 static constexpr uint32_t WIFI_RETRY_MS        = 5000U;
 static constexpr uint32_t LED_BLINK_MS         = 250U;
+static constexpr uint32_t OLED_REFRESH_MS      = 250U;
+static constexpr uint32_t OLED_STATUS_MS       = 5000U;
+static constexpr uint32_t OLED_FACE_MS         = 8000U;
+static constexpr int      OLED_SDA_PIN         = 21;
+static constexpr int      OLED_SCL_PIN         = 22;
 
 struct HdlcDecoder {
   uint8_t  buf[HDLC_MAX_FRAME_BYTES];
@@ -66,6 +74,133 @@ static bool        wifiWasConnected = false;
 static uint32_t    lastReconnectAttemptMs = 0;
 static uint32_t    lastLedToggleMs = 0;
 static bool        ledState = false;
+
+static Adafruit_SSD1306 oled(128, 64, &Wire, -1);
+static bool        oledReady = false;
+static uint32_t    lastOledMs = 0;
+static uint32_t    txUdpPkts = 0;
+static uint32_t    rxUdpPkts = 0;
+static uint32_t    lastBridgeActivityMs = 0;
+
+static void initOled() {
+  Wire.begin(OLED_SDA_PIN, OLED_SCL_PIN);
+  Wire.setClock(400000);
+  const uint8_t addrs[2] = {0x3C, 0x3D};
+  for (uint8_t i = 0; i < 2; ++i) {
+    Wire.beginTransmission(addrs[i]);
+    if (Wire.endTransmission() == 0 && oled.begin(SSD1306_SWITCHCAPVCC, addrs[i])) {
+      oledReady = true;
+      oled.clearDisplay();
+      oled.setTextColor(SSD1306_WHITE);
+      oled.setTextSize(1);
+      oled.setCursor(0, 0);
+      oled.println("ROVER UART-UDP BRIDGE");
+      oled.println("WiFi connecting...");
+      oled.display();
+      Serial.printf("[BRIDGE] SSD1306 OLED ready at 0x%02X (SDA=%d, SCL=%d)\n",
+                    addrs[i], OLED_SDA_PIN, OLED_SCL_PIN);
+      return;
+    }
+  }
+  Serial.println("[BRIDGE] No SSD1306 OLED detected on I2C (21/22); continuing headless.");
+}
+
+static void drawBotFace(uint32_t nowMs, bool wifiOk, bool active) {
+  oled.clearDisplay();
+
+  // Tiny top-right link badge
+  oled.setTextSize(1);
+  oled.setCursor(98, 0);
+  oled.print(active ? "ROS" : (wifiOk ? "NET" : "..."));
+
+  // Periodic blink every ~2.75 s and gentle eye glance
+  const uint32_t phase = nowMs % 2800U;
+  const bool blinking = (phase >= 2600U);
+  int16_t gazeX = 0;
+  if ((nowMs / 1500U) % 4U == 1U) gazeX = -3;
+  else if ((nowMs / 1500U) % 4U == 3U) gazeX = 3;
+
+  const int16_t lx = 38 + gazeX;
+  const int16_t rx = 90 + gazeX;
+  const int16_t ey = 24;
+
+  if (!wifiOk) {
+    // Sleepy / searching eyes
+    oled.fillRoundRect(lx - 13, ey - 2, 26, 5, 2, SSD1306_WHITE);
+    oled.fillRoundRect(rx - 13, ey - 2, 26, 5, 2, SSD1306_WHITE);
+    // Small 'o' mouth
+    oled.drawCircle(64, 48, 5, SSD1306_WHITE);
+  } else if (blinking) {
+    oled.fillRoundRect(lx - 14, ey - 2, 28, 4, 2, SSD1306_WHITE);
+    oled.fillRoundRect(rx - 14, ey - 2, 28, 4, 2, SSD1306_WHITE);
+    oled.fillRoundRect(52, 47, 24, 4, 2, SSD1306_WHITE);
+  } else {
+    // Expressive rounded eyes
+    oled.fillRoundRect(lx - 13, ey - 13, 26, 26, 7, SSD1306_WHITE);
+    oled.fillRoundRect(rx - 13, ey - 13, 26, 26, 7, SSD1306_WHITE);
+    // Cute pupils (happy crescent when active)
+    if (active) {
+      oled.fillCircle(lx + gazeX, ey + 7, 9, SSD1306_BLACK);
+      oled.fillCircle(rx + gazeX, ey + 7, 9, SSD1306_BLACK);
+    } else {
+      oled.fillCircle(lx + gazeX, ey + 1, 5, SSD1306_BLACK);
+      oled.fillCircle(rx + gazeX, ey + 1, 5, SSD1306_BLACK);
+    }
+    // Smile mouth
+    oled.fillRoundRect(50, 46, 28, 6, 3, SSD1306_WHITE);
+    oled.fillRect(52, 45, 24, 3, SSD1306_BLACK);
+  }
+
+  oled.display();
+}
+
+static void updateOled(uint32_t nowMs, bool wifiOk) {
+  if (!oledReady || (uint32_t)(nowMs - lastOledMs) < OLED_REFRESH_MS) {
+    return;
+  }
+  lastOledMs = nowMs;
+
+  const bool active = wifiOk && lastBridgeActivityMs != 0 &&
+                      ((uint32_t)(nowMs - lastBridgeActivityMs) < 2000U);
+
+  // Alternate: 5s connection status -> 8s animated bot face
+  const uint32_t cyclePos = nowMs % (OLED_STATUS_MS + OLED_FACE_MS);
+  if (cyclePos >= OLED_STATUS_MS) {
+    drawBotFace(nowMs, wifiOk, active);
+    return;
+  }
+
+  oled.clearDisplay();
+  oled.setTextSize(1);
+  oled.setCursor(0, 0);
+  oled.print("ROVER BRIDGE ");
+  oled.println(wifiOk ? "WIFI:OK" : "WIFI:..");
+
+  oled.print("SSID: ");
+  oled.println(WIFI_SSID);
+
+  if (wifiOk) {
+    oled.print("IP:   ");
+    oled.println(WiFi.localIP());
+    oled.print("AG:   ");
+    oled.print(agentIp);
+    oled.print(":");
+    oled.println(AGENT_UDP_PORT);
+    oled.printf("RSSI: %ld dBm\n", (long)WiFi.RSSI());
+  } else {
+    oled.println("IP:   ---.---.---.---");
+    oled.println("Connecting WiFi...");
+    oled.println("");
+  }
+
+  oled.printf("TX:%lu RX:%lu E:%lu\n",
+              (unsigned long)txUdpPkts,
+              (unsigned long)rxUdpPkts,
+              (unsigned long)rxDec.crc_errors);
+  oled.print("LINK: ");
+  oled.println(active ? "ACTIVE (STM32<->ROS)" : (wifiOk ? "IDLE (WAIT STM32)" : "OFFLINE"));
+  oled.display();
+}
 
 static uint16_t hdlcCrc16Ccitt(const uint8_t *data, size_t len) {
   uint16_t crc = HDLC_CRC_INIT;
@@ -345,6 +480,7 @@ void setup() {
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   lastReconnectAttemptMs = millis();
 
+  initOled();
   initTaskWatchdog();
 }
 
@@ -373,6 +509,8 @@ void loop() {
           udp.beginPacket(agentIp, AGENT_UDP_PORT);
           udp.write(payload, payloadLen);
           udp.endPacket();
+          txUdpPkts++;
+          lastBridgeActivityMs = nowMs;
         }
       }
     }
@@ -387,6 +525,8 @@ void loop() {
                                              uartTxBuf, sizeof(uartTxBuf));
           if (frameLen > 0) {
             Serial2.write(uartTxBuf, frameLen);
+            rxUdpPkts++;
+            lastBridgeActivityMs = nowMs;
           }
         }
       } else {
@@ -405,6 +545,7 @@ void loop() {
     hdlcDecoderInit(&rxDec);
   }
 
+  updateOled(nowMs, wifiOk);
   esp_task_wdt_reset();
   delay(1);
 }
