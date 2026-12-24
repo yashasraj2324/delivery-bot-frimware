@@ -28,7 +28,11 @@
 #define UROS_RANGE_COUNT          3U
 #define UROS_PING_PERIOD_MS       2000U
 #define UROS_RECONNECT_DELAY_MS   500U
-#define UROS_MAX_PUB_ERRORS       5U
+#define UROS_MAX_PUB_ERRORS       25U
+#define UROS_SLOW_TOPIC_DIV       3U /* ticks/pwm every 3rd IMU sample (~17 Hz) */
+#define UROS_PING_TIMEOUT_MS      400
+#define UROS_PING_ATTEMPTS        3
+#define UROS_MAX_PING_MISSES      3U
 #define UROS_RANGE_MIN_M          0.02f
 #define UROS_RANGE_MAX_M          3.50f
 #define UROS_RANGE_FOV_RAD        0.26f
@@ -195,43 +199,43 @@ static bool create_entities(void)
     RCCHECK(rclc_support_init(&s_support, 0, NULL, &s_allocator));
     RCCHECK(rclc_node_init_default(&s_node, "stm32_rover_node", "", &s_support));
 
-    RCCHECK(rclc_publisher_init_default(
+    RCCHECK(rclc_publisher_init_best_effort(
         &s_pub_imu,
         &s_node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(sensor_msgs, msg, Imu),
         "/imu/data_raw"));
 
-    RCCHECK(rclc_publisher_init_default(
+    RCCHECK(rclc_publisher_init_best_effort(
         &s_pub_ticks,
         &s_node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32MultiArray),
         "/wheel_ticks"));
 
-    RCCHECK(rclc_publisher_init_default(
+    RCCHECK(rclc_publisher_init_best_effort(
         &s_pub_pwm,
         &s_node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int16MultiArray),
         "/motors/pwm_feedback"));
 
-    RCCHECK(rclc_publisher_init_default(
+    RCCHECK(rclc_publisher_init_best_effort(
         &s_pub_range[0],
         &s_node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(sensor_msgs, msg, Range),
         "/range/front"));
 
-    RCCHECK(rclc_publisher_init_default(
+    RCCHECK(rclc_publisher_init_best_effort(
         &s_pub_range[1],
         &s_node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(sensor_msgs, msg, Range),
         "/range/left"));
 
-    RCCHECK(rclc_publisher_init_default(
+    RCCHECK(rclc_publisher_init_best_effort(
         &s_pub_range[2],
         &s_node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(sensor_msgs, msg, Range),
         "/range/right"));
 
-    RCCHECK(rclc_subscription_init_default(
+    RCCHECK(rclc_subscription_init_best_effort(
         &s_sub_cmd_vel,
         &s_node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Twist),
@@ -307,6 +311,8 @@ void uros_app_run(void)
     uint32_t last_seq = 0U;
     uint32_t last_ping_ms = 0U;
     uint32_t pub_err_streak = 0U;
+    uint32_t ping_misses = 0U;
+    uint32_t slow_div = 0U;
 
     for (;;) {
         switch (state) {
@@ -330,6 +336,7 @@ void uros_app_run(void)
                 taskEXIT_CRITICAL();
 
                 pub_err_streak = 0U;
+                ping_misses = 0U;
                 last_ping_ms = HAL_GetTick();
                 motor_ctrl_set_agent_connected(true);
                 printf("[uROS] Agent connected (time_synced=%d)\r\n", s_time_synced ? 1 : 0);
@@ -383,21 +390,25 @@ void uros_app_run(void)
                     pub_err_streak = 0U;
                 }
 
-                for (uint8_t w = 0U; w < 4U; ++w) {
-                    s_wheel_ticks_buf[w] = local_snap.ticks[w];
-                }
-                if (rcl_publish(&s_pub_ticks, &s_ticks_msg, NULL) != RCL_RET_OK) {
-                    ++pub_err_streak;
-                } else {
-                    pub_err_streak = 0U;
-                }
+                if (++slow_div >= UROS_SLOW_TOPIC_DIV) {
+                    slow_div = 0U;
 
-                s_pwm_fb_buf[0] = local_snap.pwm_l;
-                s_pwm_fb_buf[1] = local_snap.pwm_r;
-                if (rcl_publish(&s_pub_pwm, &s_pwm_msg, NULL) != RCL_RET_OK) {
-                    ++pub_err_streak;
-                } else {
-                    pub_err_streak = 0U;
+                    for (uint8_t w = 0U; w < 4U; ++w) {
+                        s_wheel_ticks_buf[w] = local_snap.ticks[w];
+                    }
+                    if (rcl_publish(&s_pub_ticks, &s_ticks_msg, NULL) != RCL_RET_OK) {
+                        ++pub_err_streak;
+                    } else {
+                        pub_err_streak = 0U;
+                    }
+
+                    s_pwm_fb_buf[0] = local_snap.pwm_l;
+                    s_pwm_fb_buf[1] = local_snap.pwm_r;
+                    if (rcl_publish(&s_pub_pwm, &s_pwm_msg, NULL) != RCL_RET_OK) {
+                        ++pub_err_streak;
+                    } else {
+                        pub_err_streak = 0U;
+                    }
                 }
             }
 
@@ -419,8 +430,10 @@ void uros_app_run(void)
                 state = UROS_AGENT_DISCONNECTED;
             } else if ((uint32_t)(now_ms - last_ping_ms) >= UROS_PING_PERIOD_MS) {
                 last_ping_ms = now_ms;
-                if (rmw_uros_ping_agent(100, 2) != RMW_RET_OK) {
-                    printf("[uROS] Agent ping lost\r\n");
+                if (rmw_uros_ping_agent(UROS_PING_TIMEOUT_MS, UROS_PING_ATTEMPTS) == RMW_RET_OK) {
+                    ping_misses = 0U;
+                } else if (++ping_misses >= UROS_MAX_PING_MISSES) {
+                    printf("[uROS] Agent ping lost (%lu misses)\r\n", (unsigned long)ping_misses);
                     state = UROS_AGENT_DISCONNECTED;
                 }
             }

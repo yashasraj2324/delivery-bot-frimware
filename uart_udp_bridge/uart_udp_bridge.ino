@@ -25,6 +25,8 @@
 #include <WiFiUdp.h>
 #include <Wire.h>
 #include <esp_task_wdt.h>
+#include <soc/soc.h>
+#include <soc/rtc_cntl_reg.h>
 #include <string.h>
 
 #if __has_include("config.h")
@@ -81,6 +83,11 @@ static uint32_t    lastOledMs = 0;
 static uint32_t    txUdpPkts = 0;
 static uint32_t    rxUdpPkts = 0;
 static uint32_t    lastBridgeActivityMs = 0;
+static uint32_t    udpTxFail = 0;
+static uint32_t    maxLoopGapMs = 0;
+static uint32_t    lastLoopMs = 0;
+static uint32_t    lastStatsMs = 0;
+static constexpr uint32_t STATS_PERIOD_MS = 2000U;
 
 static void initOled() {
   Wire.begin(OLED_SDA_PIN, OLED_SCL_PIN);
@@ -458,6 +465,7 @@ static void handleWifiState(uint32_t nowMs) {
 }
 
 void setup() {
+  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);
   pinMode(LED_PIN, OUTPUT);
   digitalWrite(LED_PIN, LOW);
 
@@ -468,6 +476,9 @@ void setup() {
     Serial.println("[BRIDGE][WARN] Using placeholder WIFI_SSID from config.example.h; copy to config.h before flashing!");
   }
 
+  initOled();
+  delay(150);
+
   Serial2.setRxBufferSize(4096);
   Serial2.begin(UART_BAUD, SERIAL_8N1, 16, 17);
   drainSerial2Rx();
@@ -475,17 +486,21 @@ void setup() {
   hdlcDecoderInit(&rxDec);
 
   WiFi.mode(WIFI_STA);
+  WiFi.setTxPower(WIFI_POWER_19_5dBm);
   WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   lastReconnectAttemptMs = millis();
 
-  initOled();
   initTaskWatchdog();
 }
 
 void loop() {
   const uint32_t nowMs = millis();
+  if (lastLoopMs != 0 && (uint32_t)(nowMs - lastLoopMs) > maxLoopGapMs) {
+    maxLoopGapMs = nowMs - lastLoopMs;
+  }
+  lastLoopMs = nowMs;
   handleWifiState(nowMs);
 
   const bool wifiOk = (WiFi.status() == WL_CONNECTED);
@@ -508,7 +523,9 @@ void loop() {
         if (agentIp != IPAddress(0, 0, 0, 0)) {
           udp.beginPacket(agentIp, AGENT_UDP_PORT);
           udp.write(payload, payloadLen);
-          udp.endPacket();
+          if (!udp.endPacket()) {
+            udpTxFail++;
+          }
           txUdpPkts++;
           lastBridgeActivityMs = nowMs;
         }
@@ -545,6 +562,15 @@ void loop() {
     hdlcDecoderInit(&rxDec);
   }
 
+  if ((uint32_t)(nowMs - lastStatsMs) >= STATS_PERIOD_MS) {
+    lastStatsMs = nowMs;
+    Serial.printf("[STATS] wifi=%d rssi=%ld tx=%lu rx=%lu txFail=%lu crc=%lu ovf=%lu maxLoopGap=%lums\n",
+                  wifiOk ? 1 : 0, (long)WiFi.RSSI(), (unsigned long)txUdpPkts,
+                  (unsigned long)rxUdpPkts, (unsigned long)udpTxFail,
+                  (unsigned long)rxDec.crc_errors, (unsigned long)rxDec.overflow_errors,
+                  (unsigned long)maxLoopGapMs);
+    maxLoopGapMs = 0;
+  }
   updateOled(nowMs, wifiOk);
   esp_task_wdt_reset();
   delay(1);
