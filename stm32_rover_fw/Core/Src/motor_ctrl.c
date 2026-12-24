@@ -50,7 +50,7 @@ static void apply_zero_hw(void)
 void motor_ctrl_init(void)
 {
     uint32_t pm = motor_irq_save();
-    motor_safety_init(&g_motor_state, 1.0f, 1.0f);
+    motor_safety_init(&g_motor_state, 1.35f, 1.0f);
     g_last_pwm_l = 0;
     g_last_pwm_r = 0;
     enc_dir_snapshot[0] = 0;

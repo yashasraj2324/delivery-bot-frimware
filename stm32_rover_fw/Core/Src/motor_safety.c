@@ -45,6 +45,20 @@ static int16_t round_and_clamp_pwm(float val)
     return clamp_pwm(rounded);
 }
 
+static int16_t apply_move_deadband(int16_t raw_pwm)
+{
+    if (raw_pwm == 0) {
+        return 0;
+    }
+    int32_t mag = (raw_pwm > 0) ? (int32_t)raw_pwm : -(int32_t)raw_pwm;
+    int32_t scaled = (int32_t)MOTOR_MIN_MOVE_PWM +
+                     ((mag * (int32_t)(MOTOR_PWM_CAP - MOTOR_MIN_MOVE_PWM)) / (int32_t)MOTOR_PWM_CAP);
+    if (scaled > (int32_t)MOTOR_PWM_CAP) {
+        scaled = (int32_t)MOTOR_PWM_CAP;
+    }
+    return (raw_pwm > 0) ? (int16_t)scaled : (int16_t)(-scaled);
+}
+
 static int16_t step_side_pwm(int16_t desired,
                              int16_t *cur_pwm,
                              uint32_t *kick_until_ms,
@@ -211,8 +225,9 @@ void motor_safety_step(motor_safety_state_t *st,
     }
 
     float half_track = ROVER_TRACK_WIDTH_M * 0.5f;
-    float v_l = st->target_v - (st->target_w * half_track);
-    float v_r = st->target_v + (st->target_w * half_track);
+    float turn_vel = st->target_w * half_track * MOTOR_TURN_GAIN;
+    float v_l = st->target_v - turn_vel;
+    float v_r = st->target_v + turn_vel;
 
     float desired_l_f = (v_l / ROVER_MAX_LINEAR_MPS) * (float)MOTOR_PWM_CAP * st->trim_l;
     float desired_r_f = (v_r / ROVER_MAX_LINEAR_MPS) * (float)MOTOR_PWM_CAP * st->trim_r;
@@ -236,8 +251,8 @@ void motor_safety_step(motor_safety_state_t *st,
         st->pid_prev_err = 0.0f;
     }
 
-    int16_t desired_l = round_and_clamp_pwm(desired_l_f);
-    int16_t desired_r = round_and_clamp_pwm(desired_r_f);
+    int16_t desired_l = apply_move_deadband(round_and_clamp_pwm(desired_l_f));
+    int16_t desired_r = apply_move_deadband(round_and_clamp_pwm(desired_r_f));
 
     int16_t out_l = step_side_pwm(desired_l, &st->cur_pwm_l, &st->kick_until_ms_l, now_ms);
     int16_t out_r = step_side_pwm(desired_r, &st->cur_pwm_r, &st->kick_until_ms_r, now_ms);
