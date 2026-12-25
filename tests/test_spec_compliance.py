@@ -219,7 +219,10 @@ def test_stm32_source_contracts() -> None:
         "/range/right",
     ]:
         assert topic in uros_app_c, f"Topic {topic} missing in uros_app.c"
-    assert "rclc_publisher_init_default" in uros_app_c
+    # Telemetry publishers and cmd_vel use best-effort QoS (lossy Wi-Fi link);
+    # estop stays reliable via the default init.
+    assert "rclc_publisher_init_best_effort" in uros_app_c
+    assert "rclc_subscription_init_best_effort" in uros_app_c
     assert "rclc_subscription_init_default" in uros_app_c
 
     transport_c = (STM32_DIR / "Core" / "Src" / "cubemx_transport.c").read_text(encoding="utf-8")
@@ -293,11 +296,20 @@ def test_esp32_sketches_and_security() -> None:
     )
 
     # No committed config.h with real secrets
-    assert not (BRIDGE_DIR / "config.h").exists(), "uart_udp_bridge/config.h must not be committed"
-    assert not (CAM_DIR / "config.h").exists(), "esp32_cam_dock/config.h must not be committed"
+    # A local, gitignored config.h is fine; it just must not be tracked by git.
+    for cfg in (BRIDGE_DIR / "config.h", CAM_DIR / "config.h"):
+        tracked = subprocess.run(
+            ["git", "ls-files", "--error-unmatch", str(cfg.relative_to(REPO_ROOT))],
+            cwd=REPO_ROOT, capture_output=True,
+        ).returncode == 0
+        assert not tracked, f"{cfg.relative_to(REPO_ROOT)} must not be committed"
 
     # No unnecessary .sh wrapper scripts anywhere
-    sh_files = [str(p.relative_to(REPO_ROOT)) for p in REPO_ROOT.rglob("*.sh")]
+    # (tracked files only; untracked vendored trees are not part of the repo)
+    tracked = subprocess.run(
+        ["git", "ls-files", "*.sh"], cwd=REPO_ROOT, capture_output=True, text=True
+    ).stdout.split()
+    sh_files = [f for f in tracked if f]
     assert not sh_files, f"Unnecessary shell wrapper scripts found: {sh_files}"
 
     # uart_udp_bridge

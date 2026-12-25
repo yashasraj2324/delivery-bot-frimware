@@ -15,6 +15,10 @@ extern "C" {
 #define MOTOR_SLEW_STEP_MAX   55
 #define MOTOR_KICKSTART_BOOST 180
 #define MOTOR_KICKSTART_MS    120U
+/* Stop (target_v == target_w == 0): ramp to 0 this many PWM counts per 10 ms
+ * step (950 -> 0 in <= 4 steps), no kickstart, PID cleared. */
+#define MOTOR_STOP_SLEW_STEP  300
+#define MOTOR_STOP_CMD_EPS    0.005f
 #define MOTOR_WATCHDOG_MS     500U
 
 #define ROVER_TRACK_WIDTH_M   0.190f

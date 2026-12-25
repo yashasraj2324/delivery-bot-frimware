@@ -94,6 +94,17 @@ static int16_t step_side_pwm(int16_t desired,
     return clamp_pwm(output);
 }
 
+static int16_t ramp_to_zero(int16_t cur)
+{
+    if (cur > (int16_t)MOTOR_STOP_SLEW_STEP) {
+        return (int16_t)(cur - (int16_t)MOTOR_STOP_SLEW_STEP);
+    }
+    if (cur < -(int16_t)MOTOR_STOP_SLEW_STEP) {
+        return (int16_t)(cur + (int16_t)MOTOR_STOP_SLEW_STEP);
+    }
+    return 0;
+}
+
 static void split_hbridge(int16_t signed_pwm, uint16_t *rpwm, uint16_t *lpwm)
 {
     if (signed_pwm > 0) {
@@ -221,6 +232,32 @@ void motor_safety_step(motor_safety_state_t *st,
         out->r_rpwm_1000 = 0U;
         out->r_lpwm_1000 = 0U;
         out->enable_pb5 = false;
+        return;
+    }
+
+    /* Explicit stop command: cut fast, never kick, drop the gyro PID state. */
+    if (fabsf(st->target_v) < MOTOR_STOP_CMD_EPS && fabsf(st->target_w) < MOTOR_STOP_CMD_EPS) {
+        st->pid_integral = 0.0f;
+        st->pid_prev_err = 0.0f;
+        st->kick_until_ms_l = 0U;
+        st->kick_until_ms_r = 0U;
+        st->cur_pwm_l = ramp_to_zero(st->cur_pwm_l);
+        st->cur_pwm_r = ramp_to_zero(st->cur_pwm_r);
+
+        out->signed_pwm_l = st->cur_pwm_l;
+        out->signed_pwm_r = st->cur_pwm_r;
+        split_hbridge(st->cur_pwm_l, &out->l_rpwm_1000, &out->l_lpwm_1000);
+        split_hbridge(st->cur_pwm_r, &out->r_rpwm_1000, &out->r_lpwm_1000);
+        out->enable_pb5 = true;
+
+        if (st->cur_pwm_l != 0) {
+            st->last_nonzero_dir[0] = (st->cur_pwm_l > 0) ? 1 : -1;
+            st->last_nonzero_ms[0] = now_ms;
+        }
+        if (st->cur_pwm_r != 0) {
+            st->last_nonzero_dir[1] = (st->cur_pwm_r > 0) ? 1 : -1;
+            st->last_nonzero_ms[1] = now_ms;
+        }
         return;
     }
 

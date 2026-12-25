@@ -404,7 +404,7 @@ static void test_motor_slew_and_kickstart(void) {
                  "kickstart adds +100 on right 0 -> nonzero");
 
     int16_t prev_cur_l = st.cur_pwm_l;
-    for (uint32_t t = 110U; t <= 170U; t += 10U) {
+    for (uint32_t t = 110U; t < 100U + MOTOR_KICKSTART_MS; t += 10U) {
         motor_safety_set_cmd_vel(&st, 0.55f, 0.0f, t);
         motor_safety_step(&st, t, 0.0f, true, &out);
         CHECK(st.cur_pwm_l - prev_cur_l <= MOTOR_SLEW_STEP_MAX && st.cur_pwm_l > prev_cur_l,
@@ -414,16 +414,75 @@ static void test_motor_slew_and_kickstart(void) {
         prev_cur_l = st.cur_pwm_l;
     }
 
-    /* At t = 180 ms (80 ms elapsed), kickstart expires and does not retrigger while moving */
-    motor_safety_set_cmd_vel(&st, 0.55f, 0.0f, 180U);
-    motor_safety_step(&st, 180U, 0.0f, true, &out);
-    CHECK(st.cur_pwm_l - prev_cur_l <= MOTOR_SLEW_STEP_MAX, "slew step <= 35 at 180 ms");
-    CHECK_EQ_INT(out.signed_pwm_l, st.cur_pwm_l, "kickstart expires at +80 ms");
+    /* Once MOTOR_KICKSTART_MS has elapsed, the kick expires and does not retrigger while moving */
+    uint32_t t_exp = 100U + MOTOR_KICKSTART_MS;
+    motor_safety_set_cmd_vel(&st, 0.55f, 0.0f, t_exp);
+    motor_safety_step(&st, t_exp, 0.0f, true, &out);
+    CHECK(st.cur_pwm_l - prev_cur_l <= MOTOR_SLEW_STEP_MAX, "slew step <= max at kick expiry");
+    CHECK_EQ_INT(out.signed_pwm_l, st.cur_pwm_l, "kickstart expires after MOTOR_KICKSTART_MS");
 
     /* Changing speed while moving must NOT retrigger kickstart */
-    motor_safety_set_cmd_vel(&st, 0.30f, 0.0f, 190U);
-    motor_safety_step(&st, 190U, 0.0f, true, &out);
+    motor_safety_set_cmd_vel(&st, 0.30f, 0.0f, t_exp + 10U);
+    motor_safety_step(&st, t_exp + 10U, 0.0f, true, &out);
     CHECK_EQ_INT(out.signed_pwm_l, st.cur_pwm_l, "no kickstart retrigger while already moving");
+}
+
+static void test_motor_fast_stop(void) {
+    motor_safety_state_t st;
+    motor_pwm_outputs_t out;
+    motor_safety_init(&st, 1.0f, 1.0f);
+    motor_safety_set_agent_connected(&st, true);
+
+    /* Cruise forward until fully ramped, kick long expired */
+    uint32_t t = 0U;
+    for (int i = 0; i < 40; i++) {
+        motor_safety_set_cmd_vel(&st, 0.55f, 0.0f, t);
+        motor_safety_step(&st, t, 0.0f, true, &out);
+        t += 10U;
+    }
+    int16_t pre_l = st.cur_pwm_l;
+    CHECK(pre_l >= 900, "cruising near cap before stop");
+
+    /* Stop command: must hit 0 in <= 4 steps (vs ~17 with the normal slew), never rise */
+    int16_t prev_l = pre_l;
+    int steps = 0;
+    while ((st.cur_pwm_l != 0 || st.cur_pwm_r != 0) && steps < 10) {
+        motor_safety_set_cmd_vel(&st, 0.0f, 0.0f, t);
+        motor_safety_step(&st, t, 0.0f, true, &out);
+        CHECK(st.cur_pwm_l <= prev_l, "stop never increases PWM");
+        CHECK_EQ_INT(out.signed_pwm_l, st.cur_pwm_l, "no kickstart on stop (L)");
+        CHECK_EQ_INT(out.signed_pwm_r, st.cur_pwm_r, "no kickstart on stop (R)");
+        CHECK(out.enable_pb5, "PB5 stays enabled so the bridge brakes");
+        prev_l = st.cur_pwm_l;
+        t += 10U;
+        steps++;
+    }
+    CHECK(steps <= 4, "stop reaches 0 in <= 4 steps");
+    CHECK_EQ_INT(st.cur_pwm_l, 0, "stop ends at 0 (L)");
+    CHECK_EQ_INT(st.cur_pwm_r, 0, "stop ends at 0 (R)");
+
+    /* Stopping during the kick window must not leave a kick behind */
+    motor_safety_set_cmd_vel(&st, 0.30f, 0.0f, t);
+    motor_safety_step(&st, t, 0.0f, true, &out);
+    t += 10U;
+    motor_safety_set_cmd_vel(&st, 0.0f, 0.0f, t);
+    motor_safety_step(&st, t, 0.0f, true, &out);
+    CHECK_EQ_INT(out.signed_pwm_l, st.cur_pwm_l, "no kick residue when stopping inside kick window");
+
+    /* Spin in place then stop: both sides ramp to 0 */
+    for (int i = 0; i < 30; i++) {
+        t += 10U;
+        motor_safety_set_cmd_vel(&st, 0.0f, 0.8f, t);
+        motor_safety_step(&st, t, 0.0f, true, &out);
+    }
+    CHECK(st.cur_pwm_l < 0 && st.cur_pwm_r > 0, "spin in place drives sides opposite");
+    for (int i = 0; i < 4; i++) {
+        t += 10U;
+        motor_safety_set_cmd_vel(&st, 0.0f, 0.0f, t);
+        motor_safety_step(&st, t, 0.0f, true, &out);
+    }
+    CHECK_EQ_INT(st.cur_pwm_l, 0, "spin stop ends at 0 (L)");
+    CHECK_EQ_INT(st.cur_pwm_r, 0, "spin stop ends at 0 (R)");
 }
 
 static void test_encoder_blanking_and_coast_sign(void) {
@@ -488,6 +547,7 @@ int main(void) {
     test_motor_watchdog_and_estop();
     test_motor_non_finite_inputs();
     test_motor_slew_and_kickstart();
+    test_motor_fast_stop();
     test_encoder_blanking_and_coast_sign();
 
     if (g_failures == 0) {
