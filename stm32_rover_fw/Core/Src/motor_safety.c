@@ -3,12 +3,12 @@
 #include <math.h>
 #include <stddef.h>
 
-#define MOTOR_PID_KP         90.0f
-#define MOTOR_PID_KI         100.0f
+#define MOTOR_PID_KP         140.0f
+#define MOTOR_PID_KI         180.0f
 #define MOTOR_PID_KD         0.5f
 #define MOTOR_PID_DT_S       0.01f
-#define MOTOR_PID_INT_CLAMP  150.0f
-#define MOTOR_PID_OUT_CLAMP  200.0f
+#define MOTOR_PID_INT_CLAMP  250.0f
+#define MOTOR_PID_OUT_CLAMP  300.0f
 #define MOTOR_TRIM_MIN       0.5f
 #define MOTOR_TRIM_MAX       1.5f
 

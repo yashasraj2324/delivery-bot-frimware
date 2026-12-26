@@ -294,10 +294,16 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(US_LEFT_ECHO_GPIO_Port, &GPIO_InitStruct);
 
-  /* PB6 (US_FRONT_ECHO EXTI6) and PB12..PB15 (4x Optical Encoders EXTI12..15) */
-  GPIO_InitStruct.Pin = US_FRONT_ECHO_Pin | ENC_FL_Pin | ENC_FR_Pin | ENC_RL_Pin | ENC_RR_Pin;
+  /* PB6 (US_FRONT_ECHO EXTI6) */
+  GPIO_InitStruct.Pin = US_FRONT_ECHO_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING_FALLING;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
+  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+  /* PB12..PB15 (4x Optical Encoders EXTI12..15) with internal pull-up */
+  GPIO_InitStruct.Pin = ENC_FL_Pin | ENC_FR_Pin | ENC_RL_Pin | ENC_RR_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING_FALLING;
+  GPIO_InitStruct.Pull = GPIO_PULLUP;
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
   /* PC8 (US_RIGHT_ECHO EXTI8) */
