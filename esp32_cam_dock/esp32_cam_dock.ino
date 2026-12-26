@@ -47,7 +47,7 @@
 #define PCLK_GPIO_NUM  22
 
 #ifndef CAM_DEFAULT_FRAMESIZE
-#define CAM_DEFAULT_FRAMESIZE FRAMESIZE_QVGA
+#define CAM_DEFAULT_FRAMESIZE FRAMESIZE_HVGA  // 480x320: small JPEGs for the lossy hotspot link
 #endif
 
 #define STREAM_BOUNDARY "frame"
@@ -88,7 +88,7 @@ static bool initCamera() {
 
   config.xclk_freq_hz = 20000000;
   config.pixel_format = PIXFORMAT_JPEG;
-  config.jpeg_quality = 16;
+  config.jpeg_quality = 22;
 
   if (hasPsram) {
     config.frame_size  = CAM_DEFAULT_FRAMESIZE;
@@ -113,7 +113,8 @@ static bool initCamera() {
   sensor_t *s = esp_camera_sensor_get();
   if (s != nullptr) {
     s->set_framesize(s, currentFrameSize);
-    s->set_quality(s, 15);
+    s->set_quality(s, 22);
+    s->set_vflip(s, 1);
     // Keep indoor frame rate high for robot ArUco docking (disable night-mode AEC slowdown)
     s->set_exposure_ctrl(s, 1);
     s->set_aec2(s, 0);
@@ -125,10 +126,6 @@ static bool initCamera() {
     s->set_bpc(s, 0);
     s->set_wpc(s, 0);
     s->set_raw_gma(s, 1);
-    // Bypass OV2640 internal clock prescaler (bank 1, reg 0x11 = 0x00) for full indoor FPS
-    s->set_reg(s, 0xff, 0xff, 0x01);
-    s->set_reg(s, 0x11, 0xff, 0x00);
-    s->set_reg(s, 0xff, 0xff, 0x00);
   }
   return true;
 }
@@ -140,6 +137,8 @@ static void applyRequestedResolution(const String &reqLine) {
   framesize_t target = currentFrameSize;
   if (reqLine.indexOf("res=vga") >= 0) {
     target = FRAMESIZE_VGA;
+  } else if (reqLine.indexOf("res=hvga") >= 0) {
+    target = FRAMESIZE_HVGA;
   } else if (reqLine.indexOf("res=qvga") >= 0) {
     target = FRAMESIZE_QVGA;
   } else {
